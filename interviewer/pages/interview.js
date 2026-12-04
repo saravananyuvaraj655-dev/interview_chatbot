@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import DifficultySelector from "../../components/DifficultySelector";
+import DifficultySelector from "../components/DifficultySelector";
 
 const API = process.env.NEXT_PUBLIC_API_URL;
 

@@ -2,7 +2,6 @@ import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
-import OpenAI from "openai";
 
 dotenv.config();
 
@@ -16,24 +15,27 @@ app.use(
   })
 );
 
-// ===============================
-// 1. MONGODB CONNECTION
-// ===============================
+dotenv.config();
 
 mongoose
   .connect(process.env.MONGO_URI)
-  .then(() => console.log("MongoDB Atlas connected successfully"))
-  .catch((error) => console.error("MongoDB error:", error.message));
+  .then(() => {
+    console.log("MongoDB Connected Successfully!");
+  })
+  .catch((error) => {
+    console.error("MongoDB Connection Error:", error.message);
+  });
 
 // ===============================
 // 2. OPENAI CONFIGURATION
 // ===============================
+import { GoogleGenAI } from "@google/genai";
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY
+const genAI = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
 });
 
-const MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
+const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
 // ===============================
 // 3. INTERVIEW SCHEMA
@@ -257,8 +259,7 @@ async function askAI({
   const modePrompt = modeInstructions[difficulty];
 
   const conversation = history
-    .map((item, index) => {
-      return `
+    .map((item, index) => `
 Question ${index + 1}: ${item.question}
 
 Candidate Answer:
@@ -270,8 +271,7 @@ Score: ${item.score}/100
 
 Evaluation:
 ${item.evaluation}
-`;
-    })
+`)
     .join("\n\n");
 
   let task;
@@ -281,7 +281,7 @@ ${item.evaluation}
 Generate the first interview question.
 
 Do not provide an evaluation.
-The reaction should be an introduction to the interview.
+The reaction should introduce the interview.
 Generate a question suitable for the selected role and difficulty.
 `;
   } else if (isHintRequest) {
@@ -347,41 +347,68 @@ ${conversation || "No previous interview history."}
 
 ${task}
 
-Important rules:
-- Keep track of the conversation.
-- Never repeat a previous question.
-- Ask one question at a time.
-- The difficulty is controlled by the candidate.
-- Immediately respect the currently selected difficulty.
+IMPORTANT:
+Return a valid JSON object only.
+
+Use exactly these properties:
+{
+  "reaction": "string",
+  "score": 0,
+  "evaluation": "string",
+  "strengths": ["string"],
+  "improvements": ["string"],
+  "nextQuestion": "string",
+  "hint": "string"
+}
+
+Rules:
+- Score must be between 0 and 100.
+- For the first question, score should be 0.
+- For a hint request, put the hint in the hint property.
+- Do not reveal the complete answer in a hint.
 - Keep reactions natural.
-- Scores must be between 0 and 100.
-- Return JSON only.
+- Ask only one question at a time.
 `;
 
-  const response = await openai.responses.create({
-    model: MODEL,
+  let response;
+let retries = 3;
 
-    input: prompt,
-
-    text: {
-      format: {
-        type: "json_schema",
-        name: "interview_response",
-        strict: true,
-        schema: interviewResponseSchema
+for (let attempt = 1; attempt <= retries; attempt++) {
+  try {
+    response = await genAI.models.generateContent({
+      model: MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        temperature: 0.7
       }
-    }
-  });
+    });
 
-  const output = response.output_text;
+    break;
+
+  } catch (error) {
+    console.error(`Gemini attempt ${attempt} failed:`, error.message);
+
+    if (attempt === retries) {
+      throw new Error(
+        "AI service is temporarily unavailable. Please try again in a few seconds."
+      );
+    }
+
+    await new Promise(resolve =>
+      setTimeout(resolve, attempt * 2000)
+    );
+  }
+}
+
+  const output = response.text;
 
   if (!output) {
-    throw new Error("AI returned an empty response");
+    throw new Error("Gemini returned an empty response");
   }
 
   return JSON.parse(output);
 }
-
 // ===============================
 // 7. START INTERVIEW
 // ===============================
@@ -718,81 +745,43 @@ Scores must be between 0 and 100.
 Do not invent performance details unsupported by the interview.
 `;
 
-    const reportResponse = await openai.responses.create({
-      model: MODEL,
+   const reportResponse = await genAI.models.generateContent({
+  model: MODEL,
 
-      input: reportPrompt,
+  contents: `
+${reportPrompt}
 
-      text: {
-        format: {
-          type: "json_schema",
-          name: "interview_report",
-          strict: true,
+Return a valid JSON object with exactly these properties:
 
-          schema: {
-            type: "object",
+{
+  "overallScore": 0,
+  "technicalScore": 0,
+  "communicationScore": 0,
+  "problemSolvingScore": 0,
+  "strengths": ["string"],
+  "weaknesses": ["string"],
+  "recommendations": ["string"],
+  "summary": "string"
+}
 
-            properties: {
-              overallScore: {
-                type: "number"
-              },
+All scores must be between 0 and 100.
+Use only evidence from the interview.
+Return JSON only.
+`,
 
-              technicalScore: {
-                type: "number"
-              },
+  config: {
+    responseMimeType: "application/json",
+    temperature: 0.4
+  }
+});
 
-              communicationScore: {
-                type: "number"
-              },
+const reportText = reportResponse.text;
 
-              problemSolvingScore: {
-                type: "number"
-              },
+if (!reportText) {
+  throw new Error("Gemini returned an empty final report");
+}
 
-              strengths: {
-                type: "array",
-                items: {
-                  type: "string"
-                }
-              },
-
-              weaknesses: {
-                type: "array",
-                items: {
-                  type: "string"
-                }
-              },
-
-              recommendations: {
-                type: "array",
-                items: {
-                  type: "string"
-                }
-              },
-
-              summary: {
-                type: "string"
-              }
-            },
-
-            required: [
-              "overallScore",
-              "technicalScore",
-              "communicationScore",
-              "problemSolvingScore",
-              "strengths",
-              "weaknesses",
-              "recommendations",
-              "summary"
-            ],
-
-            additionalProperties: false
-          }
-        }
-      }
-    });
-
-    const report = JSON.parse(reportResponse.output_text);
+const report = JSON.parse(reportText);
 
     interview.status = "completed";
     interview.finalReport = report;

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
-export default function result() {
+export default function results() {
   const router = useRouter();
 
   const [report, setReport] = useState(null);
