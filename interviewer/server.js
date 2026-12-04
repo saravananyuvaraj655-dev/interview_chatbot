@@ -8,10 +8,21 @@ dotenv.config();
 const app = express();
 
 app.use(express.json());
+// ==========================
+// CORS CONFIGURATION
+// ==========================
+
+const allowedOrigins = [
+  "http://localhost:3000",
+  "https://interview-chatbot-jet.vercel.app"
+];
 
 app.use(
   cors({
-    origin: process.env.FRONTEND_URL || "http://localhost:3000"
+    origin: allowedOrigins,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    credentials: true
   })
 );
 
