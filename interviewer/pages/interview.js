@@ -1,57 +1,171 @@
-"use client";
-
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/router";
 import DifficultySelector from "../components/DifficultySelector";
 
-const API = process.env.NEXT_PUBLIC_API_URL;
+const API =
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
 
-export default function interview() {
+export default function Interview() {
   const router = useRouter();
 
   const [setup, setSetup] = useState(null);
-
   const [interviewId, setInterviewId] = useState(null);
-
   const [question, setQuestion] = useState("");
-
-  const [answer, setAnswer] = useState("");
-
   const [difficulty, setDifficulty] = useState("normal");
-
   const [questionNumber, setQuestionNumber] = useState(1);
-
   const [loading, setLoading] = useState(false);
-
   const [starting, setStarting] = useState(true);
-
   const [feedback, setFeedback] = useState(null);
-
   const [hint, setHint] = useState("");
-
   const [history, setHistory] = useState([]);
-
   const [error, setError] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [isListening, setIsListening] = useState(false);
+
+  const recognitionRef = useRef(null);
+  const answerBeforeListeningRef = useRef("");
+
+  // Stop microphone when leaving the page
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
+
+  // ==========================
+  // MICROPHONE / SPEECH INPUT
+  // ==========================
+
+  const stopListening = () => {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+    }
+
+    setIsListening(false);
+  };
+
+  const startListening = () => {
+    if (typeof window === "undefined") return;
+
+    const SpeechRecognition =
+      window.SpeechRecognition ||
+      window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setError(
+        "Speech recognition is not supported. Please use Google Chrome."
+      );
+      return;
+    }
+
+    if (recognitionRef.current && isListening) {
+      stopListening();
+      return;
+    }
+
+    setError("");
+
+    const recognition = new SpeechRecognition();
+
+    recognition.lang = "en-IN";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    answerBeforeListeningRef.current = answer.trim();
+
+    recognitionRef.current = recognition;
+
+    recognition.onstart = () => {
+      setIsListening(true);
+    };
+
+    recognition.onresult = (event) => {
+      let finalTranscript = "";
+      let interimTranscript = "";
+
+      for (
+        let i = event.resultIndex;
+        i < event.results.length;
+        i++
+      ) {
+        const text = event.results[i][0].transcript;
+
+        if (event.results[i].isFinal) {
+          finalTranscript += text + " ";
+        } else {
+          interimTranscript += text + " ";
+        }
+      }
+
+      const base = answerBeforeListeningRef.current;
+
+      const spokenText =
+        `${finalTranscript}${interimTranscript}`.trim();
+
+      setAnswer(
+        [base, spokenText].filter(Boolean).join(" ")
+      );
+    };
+
+    recognition.onerror = (event) => {
+      setIsListening(false);
+
+      if (
+        event.error !== "no-speech" &&
+        event.error !== "aborted"
+      ) {
+        setError(
+          `Microphone error: ${event.error}. You can type your answer instead.`
+        );
+      }
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+      recognitionRef.current = null;
+    };
+
+    try {
+      recognition.start();
+    } catch (err) {
+      setIsListening(false);
+      recognitionRef.current = null;
+      setError("Could not start microphone. Please try again.");
+    }
+  };
 
   // ==========================
   // START INTERVIEW
   // ==========================
 
   useEffect(() => {
-    const savedSetup = localStorage.getItem("interviewSetup");
+    const savedSetup =
+      localStorage.getItem("interviewSetup");
 
     if (!savedSetup) {
       router.push("/");
       return;
     }
 
-    const parsedSetup = JSON.parse(savedSetup);
+    try {
+      const parsedSetup = JSON.parse(savedSetup);
 
-    setSetup(parsedSetup);
+      setSetup(parsedSetup);
 
-    setDifficulty(parsedSetup.difficulty || "normal");
+      setDifficulty(
+        parsedSetup.difficulty || "normal"
+      );
 
-    startInterview(parsedSetup);
+      startInterview(parsedSetup);
+
+    } catch (err) {
+      setError("Invalid interview setup.");
+      setStarting(false);
+    }
   }, []);
 
   const startInterview = async (config) => {
@@ -59,39 +173,52 @@ export default function interview() {
       setStarting(true);
       setError("");
 
-      const response = await fetch(`${API}/api/interview/start`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(config)
-      });
+      const response = await fetch(
+        `${API}/api/interview/start`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(config),
+        }
+      );
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.message || "Unable to start interview");
+        throw new Error(
+          data.message || "Unable to start interview"
+        );
       }
 
       setInterviewId(data.interviewId);
       setQuestion(data.question);
       setDifficulty(data.difficulty);
 
-      localStorage.setItem("activeInterviewId", data.interviewId);
+      localStorage.setItem(
+        "activeInterviewId",
+        data.interviewId
+      );
 
     } catch (err) {
       setError(err.message);
+
     } finally {
       setStarting(false);
     }
   };
 
   // ==========================
-  // CHANGE MODE
+  // CHANGE DIFFICULTY
   // ==========================
 
   const changeMode = async (newMode) => {
-    if (!interviewId || loading || newMode === difficulty) {
+    if (
+      !interviewId ||
+      loading ||
+      newMode === difficulty
+    ) {
       return;
     }
 
@@ -103,28 +230,30 @@ export default function interview() {
         {
           method: "PATCH",
           headers: {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            difficulty: newMode
-          })
+            difficulty: newMode,
+          }),
         }
       );
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.message);
+        throw new Error(
+          data.message || "Unable to change mode"
+        );
       }
 
       setDifficulty(newMode);
 
       setFeedback({
-        reaction: `Difficulty changed to ${newMode.toUpperCase()}. Your next question and interviewer reactions will now follow this mode.`,
+        reaction: `Difficulty changed to ${newMode.toUpperCase()}.`,
         score: null,
         evaluation: "",
         strengths: [],
-        improvements: []
+        improvements: [],
       });
 
     } catch (err) {
@@ -137,16 +266,16 @@ export default function interview() {
   // ==========================
 
   const submitAnswer = async () => {
-    if (!answer.trim() || loading) {
-      return;
-    }
+    if (!answer.trim() || loading) return;
+
+    stopListening();
 
     try {
       setLoading(true);
       setError("");
       setHint("");
 
-      const currentAnswer = answer;
+      const currentAnswer = answer.trim();
       const currentQuestion = question;
 
       const response = await fetch(
@@ -154,34 +283,33 @@ export default function interview() {
         {
           method: "POST",
           headers: {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            answer: currentAnswer
-          })
+            answer: currentAnswer,
+          }),
         }
       );
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.message || "Evaluation failed");
+        throw new Error(
+          data.message || "Evaluation failed"
+        );
       }
 
-      // Store current exchange locally for UI history
       setHistory((previous) => [
         ...previous,
         {
           question: currentQuestion,
           answer: currentAnswer,
-          feedback: data
-        }
+          feedback: data,
+        },
       ]);
 
-      // Show AI evaluation
       setFeedback(data);
 
-      // Update next question
       setQuestion(data.nextQuestion);
 
       setQuestionNumber(data.questionNumber);
@@ -190,6 +318,7 @@ export default function interview() {
 
     } catch (err) {
       setError(err.message);
+
     } finally {
       setLoading(false);
     }
@@ -206,14 +335,16 @@ export default function interview() {
       const response = await fetch(
         `${API}/api/interview/${interviewId}/hint`,
         {
-          method: "POST"
+          method: "POST",
         }
       );
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.message);
+        throw new Error(
+          data.message || "Unable to get hint"
+        );
       }
 
       setHint(data.hint);
@@ -228,20 +359,25 @@ export default function interview() {
   // ==========================
 
   const endInterview = async () => {
+    stopListening();
+
     try {
       setLoading(true);
+      setError("");
 
       const response = await fetch(
         `${API}/api/interview/${interviewId}/end`,
         {
-          method: "POST"
+          method: "POST",
         }
       );
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.message);
+        throw new Error(
+          data.message || "Unable to end interview"
+        );
       }
 
       localStorage.setItem(
@@ -262,21 +398,47 @@ export default function interview() {
     }
   };
 
+  // ==========================
+  // SHORT FEEDBACK TEXT
+  // ==========================
+
+  const compactText = (value, maxLength = 240) => {
+    if (!value) return "";
+
+    const text = String(value).trim();
+
+    return text.length > maxLength
+      ? `${text.slice(0, maxLength).trim()}…`
+      : text;
+  };
+
+  // ==========================
+  // LOADING SCREEN
+  // ==========================
+
   if (starting) {
     return (
       <main className="loading-page">
         <div className="loading-spinner"></div>
+
         <h2>Preparing your interview...</h2>
+
         <p>AI is generating your first question.</p>
       </main>
     );
   }
 
+  // ==========================
+  // ERROR SCREEN
+  // ==========================
+
   if (error && !interviewId) {
     return (
       <main className="loading-page">
         <h2>Unable to start interview</h2>
+
         <p className="error-text">{error}</p>
+
         <button
           className="primary-button"
           onClick={() => router.push("/")}
@@ -287,8 +449,14 @@ export default function interview() {
     );
   }
 
+  // ==========================
+  // MAIN INTERVIEW UI
+  // ==========================
+
   return (
     <main className="interview-page">
+
+      {/* HEADER */}
 
       <header className="interview-header">
 
@@ -316,7 +484,7 @@ export default function interview() {
 
       <div className="interview-layout">
 
-        {/* LEFT PANEL */}
+        {/* SIDEBAR */}
 
         <aside className="interview-sidebar">
 
@@ -351,8 +519,7 @@ export default function interview() {
             />
 
             <p className="mode-explanation">
-              Change difficulty anytime. Your interview history
-              remains unchanged.
+              Change difficulty anytime. Your interview history remains unchanged.
             </p>
 
           </div>
@@ -373,6 +540,7 @@ export default function interview() {
 
             <div className="session-stat">
               <span>Selected mode</span>
+
               <strong className={`mode-text ${difficulty}`}>
                 {difficulty.toUpperCase()}
               </strong>
@@ -389,7 +557,9 @@ export default function interview() {
           <div className="interview-title">
 
             <div>
-              <span className="eyebrow">LIVE INTERVIEW</span>
+              <span className="eyebrow">
+                LIVE INTERVIEW
+              </span>
 
               <h1>Interview Session</h1>
 
@@ -404,7 +574,7 @@ export default function interview() {
 
           </div>
 
-          {/* CURRENT QUESTION */}
+          {/* QUESTION */}
 
           <div className="question-panel">
 
@@ -460,15 +630,47 @@ export default function interview() {
             <textarea
               id="answer"
               value={answer}
-              onChange={(e) => setAnswer(e.target.value)}
-              placeholder="Type your answer here. Explain your thinking..."
+              onChange={(event) =>
+                setAnswer(event.target.value)
+              }
+              placeholder="Type your answer or use the microphone to speak..."
               rows={6}
               disabled={loading}
             />
 
             <div className="answer-actions">
 
+              {/* MICROPHONE BUTTON */}
+
               <button
+                type="button"
+                className="mic-button"
+                onClick={
+                  isListening
+                    ? stopListening
+                    : startListening
+                }
+                disabled={loading}
+                aria-pressed={isListening}
+              >
+                {isListening
+                  ? "⏹ Stop recording"
+                  : "🎤 Speak answer"}
+              </button>
+
+              {isListening && (
+                <span
+                  className="listening-status"
+                  role="status"
+                >
+                  🔴 Listening… speak clearly
+                </span>
+              )}
+
+              {/* HINT BUTTON */}
+
+              <button
+                type="button"
                 className="hint-button"
                 onClick={requestHint}
                 disabled={loading}
@@ -476,7 +678,10 @@ export default function interview() {
                 💡 Get hint
               </button>
 
+              {/* SUBMIT BUTTON */}
+
               <button
+                type="button"
                 className="submit-answer-button"
                 onClick={submitAnswer}
                 disabled={loading || !answer.trim()}
@@ -488,69 +693,92 @@ export default function interview() {
 
             </div>
 
+            <p className="mic-note">
+              You can speak or type. Review the transcribed answer before submitting.
+            </p>
+
           </div>
 
-          {/* FEEDBACK */}
+          {/* SHORT AI FEEDBACK */}
 
           {feedback && (
             <div className="feedback-panel">
 
               <div className="feedback-header">
+
                 <div className="feedback-icon">
                   ✓
                 </div>
 
                 <div>
-                  <h3>AI Interviewer Feedback</h3>
+                  <h3>AI Feedback</h3>
 
                   <span>
                     {feedback.score !== null &&
                     feedback.score !== undefined
-                      ? `Answer score: ${feedback.score}/100`
+                      ? `Score: ${feedback.score}/100`
                       : "Mode updated"}
                   </span>
                 </div>
+
               </div>
 
-              <div className="feedback-reaction">
-                {feedback.reaction}
-              </div>
+              {feedback.reaction && (
+                <div className="feedback-reaction">
+                  {compactText(feedback.reaction, 160)}
+                </div>
+              )}
 
               {feedback.evaluation && (
                 <div className="evaluation-section">
-                  <h4>Evaluation</h4>
-                  <p>{feedback.evaluation}</p>
+                  <h4>Quick evaluation</h4>
+
+                  <p>
+                    {compactText(feedback.evaluation, 240)}
+                  </p>
                 </div>
               )}
 
               {feedback.strengths?.length > 0 && (
                 <div className="evaluation-section">
+
                   <h4>✓ Strengths</h4>
 
                   <ul>
-                    {feedback.strengths.map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
+                    {feedback.strengths
+                      .slice(0, 2)
+                      .map((item, index) => (
+                        <li key={index}>
+                          {compactText(item, 140)}
+                        </li>
+                      ))}
                   </ul>
+
                 </div>
               )}
 
               {feedback.improvements?.length > 0 && (
                 <div className="evaluation-section">
-                  <h4>↗ Areas to improve</h4>
+
+                  <h4>↗ Improve next</h4>
 
                   <ul>
-                    {feedback.improvements.map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
+                    {feedback.improvements
+                      .slice(0, 2)
+                      .map((item, index) => (
+                        <li key={index}>
+                          {compactText(item, 140)}
+                        </li>
+                      ))}
                   </ul>
+
                 </div>
               )}
 
             </div>
           )}
 
-          {/* HISTORY */}
+          {/* PREVIOUS ANSWERS */}
 
           {history.length > 0 && (
             <div className="history-panel">
@@ -558,10 +786,14 @@ export default function interview() {
               <h3>Previous answers</h3>
 
               {history.map((item, index) => (
-                <details key={index} className="history-item">
+                <details
+                  key={index}
+                  className="history-item"
+                >
 
                   <summary>
                     Question {index + 1}
+
                     <span>
                       {item.feedback.score}/100
                     </span>
@@ -580,6 +812,8 @@ export default function interview() {
 
             </div>
           )}
+
+          {/* ERROR */}
 
           {error && (
             <div className="error-message">
